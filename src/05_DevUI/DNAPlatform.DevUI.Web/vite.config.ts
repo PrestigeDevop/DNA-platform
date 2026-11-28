@@ -27,12 +27,19 @@ function safeFetchPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [safeFetchPlugin(), sveltekit()],
+  optimizeDeps: {
+    exclude: ['monaco-editor'],
+    holdUntilCrawlEnd: false
+  },
   server: {
     host: '0.0.0.0',
     port: 3000,
     strictPort: true,
     allowedHosts: true,
-    hmr: process.env.DISABLE_HMR === 'true' ? false : undefined
+    hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+    watch: {
+      ignored: ['**/.data/**', '**/dev.db*', '**/tmp/**', '**/bin/**', '**/obj/**']
+    }
   },
   preview: {
     host: '0.0.0.0',

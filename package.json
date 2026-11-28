@@ -7,7 +7,7 @@
     "src/05_DevUI/DNAPlatform.DevUI.Web"
   ],
   "scripts": {
-    "dev": "cd src/05_DevUI/DNAPlatform.DevUI.Web && npm run dev",
+    "dev": "node ./scripts/dev-web.mjs",
     "build": "cd src/05_DevUI/DNAPlatform.DevUI.Web && npm run build",
     "preview": "cd src/05_DevUI/DNAPlatform.DevUI.Web && npm run preview",
     "start": "node ./scripts/3-denovo-automata.mjs",
