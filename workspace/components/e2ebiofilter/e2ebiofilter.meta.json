@@ -1,0 +1,57 @@
+{
+  "id": "ext-e2ebiofilter",
+  "name": "E2eBioFilter",
+  "author": "Local Developer",
+  "version": "1.0.0",
+  "description": "E2E test component",
+  "category": "Bioinformatics",
+  "icon": "⚡",
+  "installed": true,
+  "featured": false,
+  "tags": [
+    "csharp",
+    "component",
+    "e2e_check_seq"
+  ],
+  "toolsCount": 1,
+  "entryFile": "E2eBioFilter.cs",
+  "tools": [
+    {
+      "name": "e2e_check_seq",
+      "description": "Checks sequence length",
+      "entryPoint": "E2eBioFilter.Run",
+      "requiresApproval": false,
+      "role": "worker",
+      "parameters": [
+        {
+          "name": "sequence",
+          "type": "string",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "properties": [
+    {
+      "name": "Cutoff",
+      "type": "number",
+      "defaultValue": 50,
+      "min": 10,
+      "max": 100,
+      "step": 1
+    }
+  ],
+  "inputs": [
+    {
+      "name": "sequence",
+      "type": "DNA_Sequence"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "result",
+      "type": "JSON"
+    }
+  ],
+  "publishedAt": "2026-11-25T02:57:24.813Z"
+}

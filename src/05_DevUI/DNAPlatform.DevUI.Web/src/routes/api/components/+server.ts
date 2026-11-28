@@ -1,8 +1,12 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { CSharpEvaluator } from '$lib/server/csharpEvaluator';
+import { parseComponentCode } from '$lib/server/authoring/parser';
+import { prisma } from '$lib/server/db';
+import { resolveRepoRoot } from '$lib/server/mcp/miseClient';
+import fs from 'fs';
+import path from 'path';
 
-// In-memory / persistent smart component catalog
 const defaultSmartComponents = [
   {
     id: 'comp-state-machine-gate',
@@ -31,7 +35,7 @@ public class DnaPhaseGateComponent
     [Description("Maximum state transition wait duration")]
     public int TransitionTimeoutMs { get; set; } = 3000;
 
-    [Tool("evaluate_state", "Evaluates DAG transition invariants")]
+    [McpTool("evaluate_state", "Evaluates DAG transition invariants")]
     public bool EvaluateState(string sequence)
     {
         var dna = new DnaSequence(sequence);
@@ -60,8 +64,7 @@ MIN_LENGTH=36
 THREADS=4
 
 echo "[Shell Tool] Executing fastp quality trimming..."
-echo "[Shell Tool] Parameters: -q $QUALITY_CUTOFF -l $MIN_LENGTH -w $THREADS"
-echo "[Shell Tool] Reads processed: 1,420,000 | Surviving: 98.4%"`,
+echo "[Shell Tool] Parameters: -q $QUALITY_CUTOFF -l $MIN_LENGTH -w $THREADS"`,
     expression: '$input.readLength >= 36',
     createdAt: new Date().toISOString()
   },
@@ -117,12 +120,11 @@ public class PdbCoordinateMcpServer
     [Description("Extract bound co-factors and small molecules")]
     public bool IncludeLigands { get; set; } = true;
 
-    [Tool("fetch_structure", "Fetches 3D atomic coordinates by 4-letter PDB code")]
+    [McpTool("fetch_structure", "Fetches 3D atomic coordinates by 4-letter PDB code")]
     public void FetchStructure(string pdbId)
     {
-        Console.WriteLine($"[MCP Server] Connecting to RCSB PDB for entry '{pdbId}'...");
+        Console.WriteLine($"[MCP Server] Querying RCSB PDB for entry '{pdbId}'...");
         Console.WriteLine($"[MCP Server] Filter: Resolution <= {MaxResolutionAngstrom}A | Ligands: {IncludeLigands}");
-        Console.WriteLine($"[MCP Server] Entry 1A3N: Hemoglobin alpha chain (Homo sapiens) fetched.");
     }
 }`,
     expression: '$input.resolution <= 2.5',
@@ -152,11 +154,10 @@ public class VariantTriageAgentTool
     [Description("Trigger AG-UI APPROVAL_REQUESTED interrupt before reporting")]
     public bool RequireHumanAuthorization { get; set; } = true;
 
-    [Tool("triage_variant", "Autonomous co-scientist evaluates clinical severity of nucleotide variant")]
+    [McpTool("triage_variant", "Autonomous co-scientist evaluates clinical severity of nucleotide variant")]
     public void TriageVariant(string gene, string mutation)
     {
         Console.WriteLine($"[Agent as MCP] Co-Scientist reviewing {gene} {mutation}...");
-        Console.WriteLine($"[Agent as MCP] Clinical Pathogenicity Score: 0.94 (HIGH)");
         Console.WriteLine($"[Agent as MCP] Human-in-the-Loop Interrupt Dispatched: Approval required.");
     }
 }`,
@@ -165,59 +166,129 @@ public class VariantTriageAgentTool
   }
 ];
 
-let customComponents: any[] = [...defaultSmartComponents];
-
-// GET /api/components — List all smart components
+// GET /api/components — Merge SQLite CustomSnippet records with built-in catalog
 export const GET: RequestHandler = async () => {
+  const dbComponents: any[] = [];
+  try {
+    const snippets = await prisma.customSnippet.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
+    for (const s of snippets) {
+      let actionData: any = {};
+      try {
+        actionData = s.action ? JSON.parse(s.action) : {};
+      } catch {
+        actionData = {};
+      }
+      dbComponents.push({
+        id: s.id,
+        name: s.name,
+        category: actionData.category || 'Bioinformatics',
+        language: actionData.language || s.runtime || 'csharp',
+        description: s.description || '',
+        properties: actionData.properties || [],
+        tools: actionData.tools || [],
+        dnaModuleManifest: actionData.dnaModuleManifest || actionData.manifest || null,
+        code: actionData.code || '',
+        expression: actionData.expression || '$input.value > 0',
+        persisted: true,
+        createdAt: s.createdAt.toISOString()
+      });
+    }
+  } catch (err) {
+    console.warn('Could not load CustomSnippets from SQLite:', err);
+  }
+
+  const seenIds = new Set(dbComponents.map((c) => c.id));
+  const merged = [...dbComponents, ...defaultSmartComponents.filter((c) => !seenIds.has(c.id))];
+
   return json({
-    components: customComponents,
-    categories: ['State Machine', 'Shell Tools', 'Modules', 'MCP Server', 'Agent as MCP'],
-    total: customComponents.length
+    components: merged,
+    categories: ['State Machine', 'Shell Tools', 'Modules', 'MCP Server', 'Agent as MCP', 'Bioinformatics', 'Extensions'],
+    total: merged.length
   });
 };
 
-// POST /api/components — Author / Save new smart component
+// POST /api/components — Author & Persist smart component to SQLite + workspace/components/
 export const POST: RequestHandler = async ({ request }) => {
   try {
     const body = await request.json();
     const code = String(body.code || '').trim();
     const language = String(body.language || 'csharp').toLowerCase();
 
-    // Auto-reflect properties if C# code
-    let reflectedProperties = body.properties || [];
-    let reflectedCategory = body.category || 'State Machine';
-    let reflectedDescription = body.description || '';
+    const parsed = parseComponentCode(code, language);
+    let reflectedProperties = body.properties || parsed.properties || [];
+    let reflectedCategory = body.category || parsed.category || 'State Machine';
+    let reflectedDescription = body.description || parsed.description || '';
 
-    if (language === 'csharp' || language === 'c#') {
+    if ((language === 'csharp' || language === 'c#') && reflectedProperties.length === 0) {
       const reflected = CSharpEvaluator.reflectComponent(code);
-      if (reflected.properties.length > 0 && (!body.properties || body.properties.length === 0)) {
-        reflectedProperties = reflected.properties;
-      }
-      if (reflected.category && !body.category) {
-        reflectedCategory = reflected.category;
-      }
-      if (reflected.description && !body.description) {
-        reflectedDescription = reflected.description;
-      }
+      if (reflected.properties.length > 0) reflectedProperties = reflected.properties;
+      if (reflected.category && !body.category) reflectedCategory = reflected.category;
+      if (reflected.description && !body.description) reflectedDescription = reflected.description;
     }
 
+    const id = String(body.id || `comp_${Date.now()}`);
+    const name = String(body.name || parsed.className || 'Custom Smart Component');
+    const expression = body.expression || '$input.value > 0';
+
     const newComponent = {
-      id: body.id || `comp_${Date.now()}`,
-      name: body.name || 'Custom Smart Component',
+      id,
+      name,
       category: reflectedCategory,
       language,
       description: reflectedDescription || 'Custom authored smart component.',
       properties: reflectedProperties,
+      tools: parsed.tools,
+      dnaModuleManifest: parsed.dnaModuleManifest,
       code,
-      expression: body.expression || '$input.value > 0',
+      expression,
+      persisted: true,
       createdAt: new Date().toISOString()
     };
 
-    const existingIndex = customComponents.findIndex(c => c.id === newComponent.id);
-    if (existingIndex >= 0) {
-      customComponents[existingIndex] = newComponent;
-    } else {
-      customComponents.unshift(newComponent);
+    const actionPayload = JSON.stringify({
+      category: reflectedCategory,
+      language,
+      code,
+      properties: reflectedProperties,
+      tools: parsed.tools,
+      expression,
+      dnaModuleManifest: parsed.dnaModuleManifest
+    });
+
+    // Persist to SQLite CustomSnippet (exact Prisma schema columns)
+    await prisma.customSnippet.upsert({
+      where: { id },
+      create: {
+        id,
+        name,
+        runtime: language,
+        description: newComponent.description,
+        inputs: JSON.stringify(parsed.inputs || []),
+        outputs: JSON.stringify(parsed.outputs || []),
+        action: actionPayload
+      },
+      update: {
+        name,
+        runtime: language,
+        description: newComponent.description,
+        inputs: JSON.stringify(parsed.inputs || []),
+        outputs: JSON.stringify(parsed.outputs || []),
+        action: actionPayload
+      }
+    });
+
+    // Also persist pure source file + meta.json to workspace/components/
+    try {
+      const slug = id.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+      const ext = language === 'python' ? 'py' : language === 'bash' ? 'sh' : language === 'javascript' ? 'js' : 'cs';
+      const compDir = path.resolve(resolveRepoRoot(), 'workspace', 'components', slug);
+      fs.mkdirSync(compDir, { recursive: true });
+      fs.writeFileSync(path.resolve(compDir, `${slug}.${ext}`), code, 'utf-8');
+      fs.writeFileSync(path.resolve(compDir, `${slug}.meta.json`), JSON.stringify(newComponent, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal
     }
 
     return json({

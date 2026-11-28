@@ -25,7 +25,7 @@ export const POST: RequestHandler = async ({ request }) => {
         name: body.name || 'Unnamed Agent',
         type: body.type || 'StandardAgent',
         prompt: body.prompt || null,
-        model: body.model || 'gpt-4',
+        model: body.model || 'copilot-local-onnx',
       },
     });
     return json({ agent });

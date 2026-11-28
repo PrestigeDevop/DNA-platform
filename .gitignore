@@ -70,3 +70,4 @@ _probe*.txt
 _test_*.json
 state_check.*
 *.timestamp-*.mjs
+.data/

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://dnaplatform.org/schemas/module-v1.json",
+  "name": "E2eBioFilter",
+  "version": "1.0.0",
+  "displayName": "E2eBioFilter",
+  "description": "E2E test component",
+  "author": "Local Developer",
+  "category": "Bioinformatics",
+  "icon": "⚡",
+  "runtimes": {
+    "dotnet": ">=8.0.0"
+  },
+  "dependencies": {
+    "nuget": [],
+    "pip": [],
+    "npm": []
+  },
+  "uiComponent": {
+    "nodeType": "E2eBioFilterNode",
+    "inspectorFields": [
+      {
+        "name": "Cutoff",
+        "type": "float",
+        "label": "Cutoff",
+        "min": 10,
+        "max": 100,
+        "step": 1,
+        "default": 50
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "e2e_check_seq",
+      "description": "Checks sequence length",
+      "entryPoint": "E2eBioFilter.Run",
+      "language": "csharp",
+      "requiresApproval": false,
+      "parameters": [
+        {
+          "name": "sequence",
+          "type": "string",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "id": "ext-e2ebiofilter",
+  "entryPoint": {
+    "file": "E2eBioFilter.cs"
+  }
+}

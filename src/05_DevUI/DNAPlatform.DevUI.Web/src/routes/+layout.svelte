@@ -13,8 +13,11 @@
   const navItems = [
     { path: '/', label: 'Dashboard', icon: '📊' },
     { path: '/workflows', label: 'Workflow', icon: '🔄' },
+    { path: '/studio', label: 'Studio Playground', icon: '🛠️' },
+    { path: '/kernel', label: 'Interactive Kernel', icon: '⚡' },
+    { path: '/authoring', label: 'Component Authoring', icon: '📐' },
     { path: '/skills', label: 'Skills & MCP', icon: '🧩' },
-    { path: '/executions', label: 'Executions', icon: '⚡' },
+    { path: '/executions', label: 'Executions', icon: '🚀' },
     { path: '/agents', label: 'Agents & Copilot', icon: '🤖' },
     { path: '/logs', label: 'Logs & Console', icon: '🔧' },
     { path: '/about', label: 'About', icon: 'ℹ️' }
@@ -65,7 +68,7 @@
       </div>
     </header>
 
-    <div class="content-area">
+    <div class="content-area" class:flush={currentPath === '/agents'}>
       <slot />
     </div>
   </main>
@@ -212,5 +215,10 @@
     flex: 1;
     padding: 1.5rem;
     overflow-y: auto;
+  }
+
+  .content-area.flush {
+    padding: 0;
+    overflow: hidden;
   }
 </style>

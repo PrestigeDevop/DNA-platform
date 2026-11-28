@@ -1,4 +1,5 @@
 {
   "name": "DNA Platform - DevUI",
-  "description": "Low-Code/No-Code Bioinformatic Workflow Engine with Custom Skills and Agent Framework"
+  "description": "Low-Code/No-Code Bioinformatic Workflow Engine with Custom Skills and Agent Framework",
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

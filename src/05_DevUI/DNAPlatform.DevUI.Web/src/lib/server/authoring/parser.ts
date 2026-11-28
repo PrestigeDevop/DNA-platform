@@ -2,7 +2,9 @@ export interface ParsedTool {
   name: string;
   description: string;
   role: 'worker' | 'evaluator' | 'system' | 'assistant';
-  parameters: Array<{ name: string; type: string; description?: string }>;
+  requiresApproval?: boolean;
+  entryPoint?: string;
+  parameters: Array<{ name: string; type: string; description?: string; required?: boolean }>;
 }
 
 export interface ParsedProperty {
@@ -10,9 +12,12 @@ export interface ParsedProperty {
   type: 'enum' | 'vectordb' | 'number' | 'boolean' | 'string' | 'custom';
   description?: string;
   defaultValue?: any;
+  min?: number;
+  max?: number;
+  step?: number;
   options?: string[]; // For enum
   vectorDbConfig?: {
-    provider: 'pgvector' | 'chroma' | 'qdrant';
+    provider: 'pgvector' | 'chroma' | 'qdrant' | 'milvus';
     collection: string;
     dimension: number;
     connectionUri: string;
@@ -31,12 +36,17 @@ export interface MiseRequirements {
 
 export interface ParseResult {
   componentName: string;
+  className: string;
+  description: string;
+  serverName?: string;
+  serverVersion?: string;
   category: string;
   language: string;
   isMiddleware: boolean;
   tools: ParsedTool[];
   properties: ParsedProperty[];
   mise: MiseRequirements;
+  dnaModuleManifest?: Record<string, any>;
   inputs: Array<{ name: string; type: string }>;
   outputs: Array<{ name: string; type: string }>;
 }
@@ -59,36 +69,63 @@ function parseCSharpCode(code: string): ParseResult {
   const nugetPackages: string[] = [];
   const runtimes: Record<string, string> = { dotnet: '8.0' };
 
-  // Component Name & Category
+  // Component Name, [McpServer], [Category], Class [Description]
   let componentName = 'CustomCSharpLogic';
-  const classMatch = code.match(/public\s+class\s+([A-Za-z0-9_]+)/);
+  const classMatch = code.match(/public\s+(?:sealed\s+|static\s+)?class\s+([A-Za-z0-9_]+)/);
   if (classMatch) componentName = classMatch[1];
 
-  let category = 'Logic Component';
+  const mcpServerMatch = code.match(/\[McpServer\("([^"]+)"(?:,\s*Version\s*=\s*"([^"]+)")?[^\]]*\)\]/);
+  const serverName = mcpServerMatch ? mcpServerMatch[1] : componentName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const serverVersion = mcpServerMatch?.[2] || '1.0.0';
+
+  let category = 'Bioinformatics';
   const catMatch = code.match(/\[Category\("([^"]+)"\)\]/);
   if (catMatch) category = catMatch[1];
+
+  const classDescMatch = code.match(/\[Description\("([^"]+)"\)\]\s*(?:\[[^\]]+\]\s*)*public\s+(?:sealed\s+|static\s+)?class/);
+  const description = classDescMatch ? classDescMatch[1] : `Authored C# logic component (${componentName})`;
 
   // Check for Microsoft Agent Framework Middleware
   const isMiddleware = code.includes('IAgentMiddleware') || code.includes('AgentMiddleware');
   if (isMiddleware) {
     nugetPackages.push('Microsoft.Agents.Core', 'Microsoft.Agents.Protocols');
   }
+  if (code.includes('CSnakes') || code.includes('BioPython')) {
+    runtimes.python = '3.11';
+  }
 
-  // Parse [Tool("name", "description")]
-  const toolRegex = /\[Tool\("([^"]+)"(?:,\s*"([^"]+)")?\)\]\s*(?:public\s+[^\(]+\s+([A-Za-z0-9_]+)\s*\(([^\)]*)\))?/g;
+  // Parse [Tool("name", "desc")] AND [McpTool("name", "desc")] with optional [McpParameter] annotations
+  const toolRegex = /\[(?:McpTool|Tool)\("([^"]+)"(?:,\s*"([^"]*)")?([^\]]*)\)\]\s*(?:public\s+(?:static\s+|async\s+|override\s+)*[^\(\n]+\s+([A-Za-z0-9_]+)\s*\(([^\)]*)\))?/gs;
   let tMatch;
   while ((tMatch = toolRegex.exec(code)) !== null) {
     const tName = tMatch[1];
     const tDesc = tMatch[2] || `Tool ${tName}`;
-    const paramsStr = tMatch[4] || '';
-    const params = paramsStr.split(',').filter(Boolean).map(p => {
-      const parts = p.trim().split(/\s+/);
-      return { name: parts[parts.length - 1] || 'param', type: parts[0] || 'string' };
-    });
+    const extraAttrs = tMatch[3] || '';
+    const methodName = tMatch[4] || tName;
+    const paramsStr = tMatch[5] || '';
+    const requiresApproval = /RequiresApproval\s*=\s*true/i.test(extraAttrs);
+
+    const params = paramsStr
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => {
+        const paramDescMatch = p.match(/\[McpParameter\("([^"]+)"(?:,\s*(?:Required\s*=\s*)?(true|false))?[^\]]*\)\]/i);
+        const cleaned = p.replace(/\[[^\]]+\]\s*/g, '').replace(/=[^,]+$/, '').trim();
+        const parts = cleaned.split(/\s+/);
+        return {
+          name: parts[parts.length - 1] || 'param',
+          type: parts[0] || 'string',
+          description: paramDescMatch?.[1],
+          required: paramDescMatch?.[2] ? paramDescMatch[2].toLowerCase() === 'true' : !p.includes('=')
+        };
+      });
 
     tools.push({
       name: tName,
       description: tDesc,
+      entryPoint: `${componentName}.${methodName}`,
+      requiresApproval,
       role: tName.includes('validate') ? 'evaluator' : 'worker',
       parameters: params
     });
@@ -104,11 +141,14 @@ function parseCSharpCode(code: string): ParseResult {
     declaredEnums.set(eName, members);
   }
 
-  // Parse Properties: public <Type> <Name> { get; set; } = <Default>;
-  const propRegex = /(?:\[Description\("([^"]+)"\)\]\s*)?public\s+([A-Za-z0-9_<>]+)\s+([A-Za-z0-9_]+)\s*\{\s*get;\s*set;\s*\}\s*(?:=\s*([^;]+);)?/g;
+  // Parse Properties with optional [Range(min, max)] and [Description("...")]
+  const propRegex = /((?:\s*\[[^\]]+\]\s*)*)public\s+([A-Za-z0-9_<>]+)\s+([A-Za-z0-9_]+)\s*\{\s*get;\s*set;\s*\}\s*(?:=\s*([^;]+);)?/g;
   let pMatch;
   while ((pMatch = propRegex.exec(code)) !== null) {
-    const pDesc = pMatch[1];
+    const attrBlock = pMatch[1] || '';
+    const pDescMatch = attrBlock.match(/\[Description\("([^"]+)"\)\]/);
+    const pRangeMatch = attrBlock.match(/\[Range\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)(?:\s*,\s*Step\s*=\s*([-0-9.]+))?\s*\)\]/);
+    const pDesc = pDescMatch?.[1];
     const pType = pMatch[2];
     const pName = pMatch[3];
     const pDefaultRaw = pMatch[4]?.trim();
@@ -119,7 +159,7 @@ function parseCSharpCode(code: string): ParseResult {
         name: pName,
         type: 'vectordb',
         description: pDesc || 'Vector Database connection and collection schema (default pgvector)',
-        defaultValue: 'pgvector_default',
+        defaultValue: 'pgvector',
         vectorDbConfig: {
           provider: 'pgvector',
           collection: 'genomic_embeddings',
@@ -146,21 +186,40 @@ function parseCSharpCode(code: string): ParseResult {
 
     // Standard types
     let propType: ParsedProperty['type'] = 'string';
-    let defVal: any = pDefaultRaw;
+    let defVal: any = pDefaultRaw ? pDefaultRaw.replace(/^["']|["']$/g, '') : '';
+    let min: number | undefined;
+    let max: number | undefined;
+    let step: number | undefined;
 
     if (pType === 'bool' || pType === 'Boolean') {
       propType = 'boolean';
       defVal = pDefaultRaw === 'true';
-    } else if (pType === 'double' || pType === 'float' || pType === 'int' || pType === 'Int32') {
+    } else if (pType === 'double' || pType === 'float' || pType === 'int' || pType === 'Int32' || pType === 'decimal') {
       propType = 'number';
       defVal = pDefaultRaw ? parseFloat(pDefaultRaw) : 0;
+      if (pRangeMatch) {
+        min = parseFloat(pRangeMatch[1]);
+        max = parseFloat(pRangeMatch[2]);
+        step = pRangeMatch[3] ? parseFloat(pRangeMatch[3]) : pType === 'int' ? 1 : 0.05;
+      } else if (pType === 'int' || pType === 'Int32') {
+        min = 0;
+        max = Math.max(100, Math.ceil((defVal || 50) * 4));
+        step = 1;
+      } else {
+        min = 0;
+        max = defVal > 1 ? Math.ceil(defVal * 2) : 1;
+        step = defVal > 1 ? 1 : 0.05;
+      }
     }
 
     properties.push({
       name: pName,
       type: propType,
       description: pDesc,
-      defaultValue: defVal
+      defaultValue: defVal,
+      min,
+      max,
+      step
     });
   }
 
@@ -171,11 +230,54 @@ function parseCSharpCode(code: string): ParseResult {
     nugetPackages.push(nuMatch[1].trim());
   }
 
-  // Mise TOML generation
-  const miseToml = generateMiseToml(runtimes, { nuget: [...new Set(nugetPackages)] });
+  const uniqueNuget = [...new Set(nugetPackages)];
+  const miseToml = generateMiseToml(runtimes, { nuget: uniqueNuget });
+
+  const dnaModuleManifest = {
+    $schema: 'https://dnaplatform.org/schemas/module-v1.json',
+    name: serverName,
+    version: serverVersion,
+    displayName: componentName,
+    description,
+    author: 'Local Developer',
+    category,
+    icon: isMiddleware ? '🛡️' : '⚡',
+    runtimes: Object.fromEntries(Object.entries(runtimes).map(([k, v]) => [k, `>=${v}.0`])),
+    dependencies: {
+      nuget: uniqueNuget.map((pkg) => ({ package: pkg, version: 'latest' })),
+      pip: [],
+      npm: []
+    },
+    uiComponent: {
+      nodeType: `${componentName}Node`,
+      inspectorFields: properties.map((p) => ({
+        name: p.name,
+        type: p.type === 'number' ? 'float' : p.type,
+        label: p.name,
+        description: p.description,
+        options: p.options,
+        min: p.min,
+        max: p.max,
+        step: p.step,
+        default: p.defaultValue
+      }))
+    },
+    tools: tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      entryPoint: t.entryPoint || `${componentName}.${t.name}`,
+      language: 'csharp',
+      requiresApproval: t.requiresApproval,
+      parameters: t.parameters
+    }))
+  };
 
   return {
     componentName,
+    className: componentName,
+    description,
+    serverName,
+    serverVersion,
     category,
     language: 'csharp',
     isMiddleware,
@@ -183,11 +285,12 @@ function parseCSharpCode(code: string): ParseResult {
     properties,
     mise: {
       runtimes,
-      dependencies: { nuget: [...new Set(nugetPackages)] },
+      dependencies: { nuget: uniqueNuget },
       miseToml
     },
-    inputs: [{ name: 'input', type: 'DNA_Sequence' }],
-    outputs: [{ name: 'output', type: 'JSON' }]
+    dnaModuleManifest,
+    inputs: [{ name: 'sequence', type: 'DNA_Sequence' }],
+    outputs: [{ name: 'result', type: 'JSON' }]
   };
 }
 
@@ -271,10 +374,16 @@ function parsePythonCode(code: string): ParseResult {
     });
   }
 
-  const miseToml = generateMiseToml(runtimes, { pip: [...new Set(pipPackages)] });
+  const uniquePip = [...new Set(pipPackages)];
+  const miseToml = generateMiseToml(runtimes, { pip: uniquePip });
+  const description = `CSnakes Python bioinformatic module (${componentName})`;
 
   return {
     componentName,
+    className: componentName,
+    description,
+    serverName: componentName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    serverVersion: '1.0.0',
     category: 'CSnakes & Python Modules',
     language: 'python',
     isMiddleware: code.includes('middleware') || code.includes('intercept'),
@@ -282,8 +391,41 @@ function parsePythonCode(code: string): ParseResult {
     properties,
     mise: {
       runtimes,
-      dependencies: { pip: [...new Set(pipPackages)] },
+      dependencies: { pip: uniquePip },
       miseToml
+    },
+    dnaModuleManifest: {
+      $schema: 'https://dnaplatform.org/schemas/module-v1.json',
+      name: componentName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      version: '1.0.0',
+      displayName: componentName,
+      description,
+      author: 'Local Developer',
+      category: 'Bioinformatics',
+      icon: '🐍',
+      runtimes: { python: '>=3.11.0' },
+      dependencies: {
+        nuget: [],
+        pip: uniquePip.map((pkg) => ({ package: pkg, version: 'latest' })),
+        npm: []
+      },
+      uiComponent: {
+        nodeType: `${componentName}Node`,
+        inspectorFields: properties.map((p) => ({
+          name: p.name,
+          type: p.type === 'number' ? 'float' : p.type,
+          label: p.name,
+          description: p.description,
+          default: p.defaultValue
+        }))
+      },
+      tools: tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        entryPoint: `${componentName}.${t.name}`,
+        language: 'python',
+        parameters: t.parameters
+      }))
     },
     inputs: [{ name: 'sequence', type: 'DNA_Sequence' }],
     outputs: [{ name: 'result', type: 'JSON' }]
@@ -331,11 +473,16 @@ function parseJavaScriptCode(code: string): ParseResult {
   }
 
   const isMiddleware = code.includes('middleware') || code.includes('next()');
-
-  const miseToml = generateMiseToml(runtimes, { npm: [...new Set(npmPackages)] });
+  const uniqueNpm = [...new Set(npmPackages)];
+  const miseToml = generateMiseToml(runtimes, { npm: uniqueNpm });
+  const description = `Node.js extension module (${componentName})`;
 
   return {
     componentName,
+    className: componentName,
+    description,
+    serverName: componentName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    serverVersion: '1.0.0',
     category: 'Node.js Extensions',
     language: 'javascript',
     isMiddleware,
@@ -343,8 +490,41 @@ function parseJavaScriptCode(code: string): ParseResult {
     properties,
     mise: {
       runtimes,
-      dependencies: { npm: [...new Set(npmPackages)] },
+      dependencies: { npm: uniqueNpm },
       miseToml
+    },
+    dnaModuleManifest: {
+      $schema: 'https://dnaplatform.org/schemas/module-v1.json',
+      name: componentName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      version: '1.0.0',
+      displayName: componentName,
+      description,
+      author: 'Local Developer',
+      category: 'Extensions',
+      icon: '🟨',
+      runtimes: { node: '>=20.0.0' },
+      dependencies: {
+        nuget: [],
+        pip: [],
+        npm: uniqueNpm.map((pkg) => ({ package: pkg, version: 'latest' }))
+      },
+      uiComponent: {
+        nodeType: `${componentName}Node`,
+        inspectorFields: properties.map((p) => ({
+          name: p.name,
+          type: p.type === 'number' ? 'float' : p.type,
+          label: p.name,
+          description: p.description,
+          default: p.defaultValue
+        }))
+      },
+      tools: tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        entryPoint: `${componentName}.${t.name}`,
+        language: 'javascript',
+        parameters: t.parameters
+      }))
     },
     inputs: [{ name: 'input', type: 'JSON' }],
     outputs: [{ name: 'output', type: 'JSON' }]

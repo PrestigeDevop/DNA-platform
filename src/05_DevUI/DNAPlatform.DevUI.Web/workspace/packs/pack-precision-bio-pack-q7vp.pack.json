@@ -1,0 +1,24 @@
+{
+  "packId": "pack-precision-bio-pack-q7vp",
+  "name": "Precision Bio Pack",
+  "version": "1.0.0",
+  "description": "Bundled verified components and runtime plugins",
+  "author": "Platform Component Author",
+  "componentsCount": 1,
+  "components": [
+    {
+      "name": "E2E Verified Bio Component",
+      "language": "csharp"
+    }
+  ],
+  "plugins": [],
+  "runtimeConfig": {
+    "runtimes": {
+      "dotnet": "8.0",
+      "node": "lts",
+      "python": "3.11"
+    },
+    "miseToml": "# Generated mise.toml for Precision Bio Pack\n[tools]\ndotnet = \"8.0\"\nnode = \"lts\"\npython = \"3.11\"\n\n[tasks.build]\nrun = \"echo Building extension pack components...\""
+  },
+  "createdAt": "2026-10-28T00:59:47.173Z"
+}

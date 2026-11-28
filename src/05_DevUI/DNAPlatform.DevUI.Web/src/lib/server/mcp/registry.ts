@@ -1,5 +1,6 @@
 import { logStore } from '$lib/server/logStore';
 import { skillRegistry } from '$lib/server/skills/registry';
+import { callMiseMcpTool } from '$lib/server/mcp/miseClient';
 import fs from 'fs';
 import path from 'path';
 
@@ -29,9 +30,26 @@ export interface McpServer {
 
 class McpRegistry {
   private servers = new Map<string, McpServer>();
+  private subscribers = new Set<(event: { type: string; payload: any; timestamp: string }) => void>();
 
   constructor() {
     this.registerBuiltInServers();
+  }
+
+  subscribe(listener: (event: { type: string; payload: any; timestamp: string }) => void): () => void {
+    this.subscribers.add(listener);
+    return () => this.subscribers.delete(listener);
+  }
+
+  private emit(type: string, payload: any) {
+    const evt = { type, payload, timestamp: new Date().toISOString() };
+    for (const listener of this.subscribers) {
+      try {
+        listener(evt);
+      } catch {
+        // ignore closed subscriber
+      }
+    }
   }
 
   private registerBuiltInServers() {
@@ -395,6 +413,150 @@ class McpRegistry {
         };
       }
     });
+
+    // 6. Genuine mise MCP Server (stdio JSON-RPC bridge to mcp-servers/mise-mcp/index.js)
+    this.register({
+      serverId: 'mise-mcp',
+      name: 'Genuine mise Toolchain MCP Server',
+      version: '1.0.0',
+      status: 'Running',
+      description: 'Stdio JSON-RPC bridge to mcp-servers/mise-mcp/index.js for dynamic runtime provisioning (dotnet, python, node)',
+      category: 'Toolchain & Isolation',
+      tools: [
+        {
+          name: 'mise_list',
+          description: 'Lists all installed language toolchains, versions, and paths managed by mise.',
+          role: 'system',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              json: { type: 'boolean', description: 'Return structured JSON inventory', default: true }
+            }
+          }
+        },
+        {
+          name: 'mise_current',
+          description: 'Queries active toolchain versions currently in use in the project directory.',
+          role: 'system',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              plugin: { type: 'string', description: 'Optional plugin filter (dotnet, node, python)' }
+            }
+          }
+        },
+        {
+          name: 'mise_install',
+          description: 'Installs tools or packages matching .mise.toml or a specific tool@version.',
+          role: 'system',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              tool: { type: 'string', description: 'Optional tool@version (e.g. python@3.11)' },
+              force: { type: 'boolean', description: 'Force reinstallation', default: false }
+            }
+          }
+        },
+        {
+          name: 'mise_doctor',
+          description: 'Checks mise toolchain health, paths, shims, and environment variables.',
+          role: 'evaluator',
+          inputSchema: { type: 'object', properties: {} }
+        },
+        {
+          name: 'mise_plugins',
+          description: 'Lists registered mise plugins and backends (aqua, asdf, vfox, ubi).',
+          role: 'system',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              urls: { type: 'boolean', description: 'Include repository URLs', default: true }
+            }
+          }
+        },
+        {
+          name: 'mise_run',
+          description: 'Executes a task defined in mise.toml.',
+          role: 'worker',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              task: { type: 'string', description: 'Task name defined in mise.toml' }
+            },
+            required: ['task']
+          }
+        }
+      ],
+      executeTool: async (toolName, args) => {
+        const res = await callMiseMcpTool(toolName as any, args);
+        return {
+          transport: 'stdio JSON-RPC 2.0 (mcp-servers/mise-mcp/index.js)',
+          tool: toolName,
+          success: res.success,
+          durationMs: res.durationMs,
+          data: res.parsed ?? res.text
+        };
+      }
+    });
+
+    // 7. Flagship CRISPR-Cas9 Optimizer Module (dna-module.json v1.2.0)
+    this.register({
+      serverId: 'crispr-cas9-optimizer',
+      name: 'CRISPR-Cas9 Off-Target & Oligo Synthesis',
+      version: '1.2.0',
+      status: 'Running',
+      description: 'Scans genomic sequences for PAM motifs (NGG/NAG/NNGRRT) and synthesizes Golden Gate BsaI oligos.',
+      category: 'Bioinformatics',
+      tools: [
+        {
+          name: 'crispr_scan_spacers',
+          description: 'Extracts 20-nt guide RNA spacers matching specified PAM motif with GC% & Golden Gate oligos.',
+          role: 'worker',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              sequence: { type: 'string', description: 'Target DNA nucleotide sequence (5\' -> 3\')' },
+              pamMotif: { type: 'string', description: 'PAM motif (NGG, NAG, NNGRRT)', default: 'NGG' }
+            },
+            required: ['sequence']
+          }
+        }
+      ],
+      executeTool: async (_toolName, args) => {
+        const seq = String(args.sequence || 'GAGTCCGAGCAGAAGAAGAAGGGCTCCCATCACATCAACCGGTGGCGCATTGCCACGCAGCAGAATGG').toUpperCase().replace(/[^ACGTN]/g, '');
+        const pam = String(args.pamMotif || 'NGG').toUpperCase();
+        const pamRegex = pam === 'NAG' ? /[ACGT]AG/g : pam === 'NNGRRT' ? /[ACGT]{2}G[AG]{2}T/g : /[ACGT]GG/g;
+        const spacers: Array<{ index: number; spacer: string; pam: string; gcPercent: number; forwardOligo: string; reverseOligo: string }> = [];
+        let m;
+        while ((m = pamRegex.exec(seq)) !== null) {
+          const pamIdx = m.index;
+          if (pamIdx >= 20) {
+            const spacer = seq.slice(pamIdx - 20, pamIdx);
+            const g = (spacer.match(/G/g) || []).length;
+            const c = (spacer.match(/C/g) || []).length;
+            const gcPercent = Number((((g + c) / spacer.length) * 100).toFixed(1));
+            const compMap: Record<string, string> = { A: 'T', T: 'A', C: 'G', G: 'C', N: 'N' };
+            const revComp = spacer.split('').reverse().map((b) => compMap[b] || b).join('');
+            spacers.push({
+              index: pamIdx - 20,
+              spacer,
+              pam: m[0],
+              gcPercent,
+              forwardOligo: `5'-CACC${spacer}-3'`,
+              reverseOligo: `5'-AAAC${revComp}-3'`
+            });
+          }
+          pamRegex.lastIndex = pamIdx + 1;
+        }
+        return {
+          module: 'crispr-cas9-optimizer',
+          pamMotif: pam,
+          sequenceLength: seq.length,
+          spacersFound: spacers.length,
+          spacers: spacers.slice(0, 10)
+        };
+      }
+    });
   }
 
   register(server: McpServer) {
@@ -408,6 +570,7 @@ class McpRegistry {
       }
     }
     this.servers.set(server.serverId, server);
+    this.emit('notifications/tools/list_changed', { serverId: server.serverId, toolsCount: server.tools.length });
     logStore.add({
       timestamp: new Date().toISOString(),
       level: 'Information',
@@ -480,7 +643,9 @@ class McpRegistry {
       source: 'backend'
     });
 
-    return await server.executeTool(toolName, args);
+    const result = await server.executeTool(toolName, args);
+    this.emit('tool/executed', { serverId, toolName, args, result });
+    return result;
   }
 
   async executeTool(serverId: string, toolName: string, args: Record<string, any>): Promise<any> {

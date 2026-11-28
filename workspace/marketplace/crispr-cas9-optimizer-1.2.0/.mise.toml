@@ -1,0 +1,8 @@
+# Auto-generated .mise.toml for crispr-cas9-optimizer@1.2.0
+[tools]
+dotnet = "8"
+python = "3"
+
+[env]
+DNA_MODULE_NAME = "crispr-cas9-optimizer"
+DNA_MODULE_VERSION = "1.2.0"

@@ -48,6 +48,11 @@
   let activeTab: 'marketplace' | 'servers' | 'test' | 'polyglot' | 'author' = 'marketplace';
   let servers: Server[] = [];
   let marketplaceItems: MarketplaceItem[] = [];
+  let flagshipModule: any = null;
+  let packagedModules: any[] = [];
+  let installingPipeline = false;
+  let pipelineTrace: any = null;
+  let miseProbeText = '';
   let loading = true;
   let error: string | null = null;
   let message = '';
@@ -180,11 +185,57 @@ return {
       if (resMarket.ok) {
         const mData = await resMarket.json();
         marketplaceItems = mData.plugins || [];
+        flagshipModule = mData.flagshipModule || null;
+        packagedModules = mData.packagedModules || [];
       }
     } catch (e: any) {
       error = e.message || 'Failed to load MCP servers';
     } finally {
       loading = false;
+    }
+  }
+
+  async function installFlagshipModulePipeline() {
+    if (!flagshipModule) return;
+    installingPipeline = true;
+    pipelineTrace = null;
+    error = null;
+    try {
+      const res = await fetch('/api/mcp/marketplace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'install-module',
+          manifest: flagshipModule
+        })
+      });
+      const data = await res.json();
+      pipelineTrace = data;
+      if (res.ok && data.success) {
+        message = `4-Stage dna-module.json pipeline succeeded for ${flagshipModule.displayName || flagshipModule.name} (SHA-256: ${String(data.sha256 || '').slice(0, 12)}…)`;
+        await refreshAll();
+      } else {
+        error = data.error || 'Module installation pipeline failed';
+      }
+    } catch (e: any) {
+      error = e.message || 'Failed to execute 4-stage installation pipeline';
+    } finally {
+      installingPipeline = false;
+    }
+  }
+
+  async function probeMiseMcpStatus() {
+    miseProbeText = 'Querying mcp-servers/mise-mcp/index.js over stdio JSON-RPC 2.0...';
+    try {
+      const res = await fetch('/api/mise/status');
+      const data = await res.json();
+      if (data.success) {
+        miseProbeText = `mise-mcp stdio OK: ${data.summary || 'Toolchains synchronized'}`;
+      } else {
+        miseProbeText = `mise-mcp status: ${data.error || 'Unavailable'}`;
+      }
+    } catch (e: any) {
+      miseProbeText = `mise-mcp error: ${e.message || String(e)}`;
     }
   }
 
@@ -429,6 +480,38 @@ return {
 
   <!-- TAB 1: market_place -->
   {#if activeTab === 'marketplace'}
+    {#if flagshipModule}
+      <div class="market-card" style="border-color:rgba(14,165,233,0.45);background:linear-gradient(135deg,rgba(14,165,233,0.08),rgba(15,23,42,0.9));">
+        <div class="market-top">
+          <span class="market-icon">{flagshipModule.icon || '🧬'}</span>
+          <div class="market-meta">
+            <h3>{flagshipModule.displayName || flagshipModule.name} <span style="font-size:0.75rem;color:#38bdf8;">(dna-module.json v{flagshipModule.version})</span></h3>
+            <span class="author">Flagship Polyglot Module · {Object.keys(flagshipModule.runtimes || {}).join(' + ') || 'dotnet'} · Packaged Archives: {packagedModules.length}</span>
+          </div>
+          <div style="margin-left:auto;display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button class="btn secondary" on:click={probeMiseMcpStatus}>⚙️ Probe mise mcp</button>
+            <button class="btn primary" on:click={installFlagshipModulePipeline} disabled={installingPipeline}>
+              {installingPipeline ? '⏳ Running 4-Stage Pipeline...' : '🗜️ Install dna-module.json Pipeline'}
+            </button>
+          </div>
+        </div>
+        <p class="market-desc">{flagshipModule.description}</p>
+        {#if miseProbeText}
+          <div class="alert info" style="margin-top:0.25rem;">{miseProbeText}</div>
+        {/if}
+        {#if pipelineTrace?.stages}
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0.5rem;margin-top:0.4rem;">
+            {#each pipelineTrace.stages as st}
+              <div style="background:#090e17;border:1px solid {st.status === 'passed' ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)'};border-radius:6px;padding:0.5rem;font-size:0.74rem;">
+                <div style="font-weight:700;color:{st.status === 'passed' ? '#4ade80' : '#f87171'};">Stage {st.stage}: {st.name}</div>
+                <div style="color:#94a3b8;margin-top:0.2rem;">{st.details || st.detail}</div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     <div class="market-controls">
       <div class="search-bar">
         <span class="search-icon">🔍</span>

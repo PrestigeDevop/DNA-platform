@@ -27,7 +27,7 @@ export const PUT: RequestHandler = async ({ params, request }) => {
         name: body.name,
         type: body.type,
         prompt: body.prompt || null,
-        model: body.model || 'Microsoft-Copilot-Local-ONNX',
+        model: body.model || 'copilot-local-onnx',
       },
     });
     return json({ agent });

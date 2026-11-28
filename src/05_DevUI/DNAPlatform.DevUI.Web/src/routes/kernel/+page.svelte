@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import MonacoEditor from '$lib/components/MonacoEditor.svelte';
 
+  type KernelId = 'csharp' | 'python' | 'javascript' | 'bash';
+
   interface KernelInfo {
-    id: string;
+    id: KernelId;
     name: string;
     language: string;
     status: 'idle' | 'busy' | 'offline';
@@ -24,7 +26,7 @@
   let serverStatus: 'online' | 'offline' | 'checking' = 'checking';
   let serverMessage = '';
   let serverType = '';
-  let activeKernel = 'csharp';
+  let activeKernel: KernelId = 'csharp';
 
   const AVAILABLE_KERNELS: KernelInfo[] = [
     { id: 'csharp', name: '.NET Interactive C#', language: 'csharp', status: 'idle', description: 'Roslyn Compiler & Microsoft .NET Interactive REPL' },
@@ -206,7 +208,7 @@ print(f"[CSnakes Python Engine] Computed: {result}")`,
     </div>
 
     <div class="bar-actions">
-      <button class="btn-add-cell" on:click={() => addCell(activeKernel as any)}>
+      <button class="btn-add-cell" on:click={() => addCell(activeKernel)}>
         + Add {activeKernel.toUpperCase()} Cell
       </button>
       <button class="btn-clear-all" on:click={clearAllOutputs}>

@@ -1,65 +1,107 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { prisma } from '$lib/server/db';
-import { copilotEngine } from '$lib/server/ai/copilotOnnx';
+import { runLocalAgentChat } from '$lib/server/ai/localInference';
+import { localModelRegistry } from '$lib/server/ai/modelRegistry';
 
 const BUILTIN_FALLBACK_AGENTS: Record<string, { name: string; type: string; prompt: string; tools: string[]; model: string }> = {
-  'bioinformatic-scientist': {
-    name: 'Bioinformatic Scientist',
-    type: 'ScientificReasoner',
-    prompt: 'You are an elite Bioinformatic Scientist Copilot running local ONNX neural inference. You analyze DNA/RNA sequences, compute GC metrics, align sequences, and evaluate genetic variants with rigorous scientific precision.',
+  'mcp-copilot-agent': {
+    name: 'Bioinformatic Co-Scientist',
+    type: 'ScientificAgent',
+    prompt:
+      'You are an expert computational biologist and AI software engineer inside DNA Platform. Answer clearly in Markdown and invoke live MCP tools when biological computation, CRISPR scanning, or runtime checks are requested.',
     tools: [
+      'crispr-cas9-optimizer/crispr_scan_spacers',
       'dna-bioinformatics/reverse_complement',
       'dna-bioinformatics/gc_skew_analysis',
       'dna-bioinformatics/dna_to_protein',
-      'sequence-aligner',
-      'csharp-runtime/get_current_time'
+      'csharp-runtime/get_current_time',
+      'mise-mcp/mise_list',
+      'sequence-aligner'
     ],
-    model: 'Microsoft-Copilot-Bio-ONNX'
+    model: 'copilot-local-onnx'
   },
-  'data-analysis-specialist': {
-    name: 'Data Analysis Specialist',
-    type: 'DataAnalyst',
-    prompt: 'You are a Data Analysis Copilot specialized in FASTA/FASTQ artifacts, pipeline metrics synthesis, and C# runtime clock synchronization.',
+  'mcp-kilo-agent': {
+    name: 'Notebook Data Analyst',
+    type: 'NotebookAnalysisAgent',
+    prompt:
+      'You are a computational data analyst specializing in bioinformatics pipelines, polyglot C#/Python notebooks, and reproducible data analysis.',
     tools: [
       'csharp-runtime/get_current_time',
-      'fasta-loader',
-      'shell-tools/execute'
+      'csharp-runtime/data_transform',
+      'csharp-runtime/validate_sequence',
+      'filesystem-workspace/read_file',
+      'mise-mcp/mise_list'
     ],
-    model: 'Phi-3.5-Data-ONNX'
+    model: 'copilot-local-onnx'
+  },
+  'mcp-genomic-aligner': {
+    name: 'Genomic Alignment Specialist',
+    type: 'GenomicAnalysisAgent',
+    prompt:
+      'Specialized pairwise alignment and codon translation agent performing Needleman-Wunsch alignment and open reading frame analysis.',
+    tools: [
+      'sequence-aligner',
+      'dna-bioinformatics/dna_to_protein',
+      'dna-bioinformatics/reverse_complement',
+      'dna-bioinformatics/gc_skew_analysis'
+    ],
+    model: 'copilot-local-onnx'
   }
 };
 
-// POST /api/agents/[id]/chat — Multi-turn conversation stream with live tool calling
+// POST /api/agents/[id]/chat — Local-first multi-turn AI chat with live MCP tool calling
 export const POST: RequestHandler = async ({ params, request }) => {
   try {
     const agentId = params.id;
     const body = await request.json();
-    const { messages = [], userPrompt, model: overrideModel, availableTools: customTools } = body;
+    const {
+      messages = [],
+      userPrompt,
+      prompt,
+      model: overrideModel,
+      systemPrompt: overrideSystemPrompt,
+      availableTools: customTools,
+      grantedTools,
+      endpoint,
+      attachments
+    } = body;
 
-    const currentPrompt = String(userPrompt || (messages.length > 0 ? messages[messages.length - 1].content : '')).trim();
-    if (!currentPrompt) {
+    const currentPrompt = String(
+      userPrompt || prompt || (messages.length > 0 ? messages[messages.length - 1].content : '')
+    ).trim();
+
+    if (!currentPrompt && (!attachments || attachments.length === 0)) {
       return json({ success: false, error: 'User prompt is required' }, { status: 400 });
     }
 
-    // 1. Resolve Agent
-    let agentName = 'Copilot Agent';
-    let systemPrompt = 'You are Microsoft Copilot, an expert bioinformatic reasoning and workflow agent.';
-    let agentModel = 'Microsoft-Copilot-Local-ONNX';
+    const defaultModelId = localModelRegistry.getDefaultModel().modelId;
+
+    let agentName = 'DNA Platform AI';
+    let systemPrompt = 'You are an expert computational biologist and AI assistant in DNA Platform.';
+    let agentModel = defaultModelId;
     let agentTools: string[] = ['csharp-runtime/get_current_time', 'dna-bioinformatics/gc_skew_analysis'];
 
     try {
-      const dbAgent = await prisma.agent.findUnique({
-        where: { id: agentId },
-        include: { skills: true }
-      });
+      const dbAgent = await prisma.agent.findUnique({ where: { id: agentId } });
       if (dbAgent) {
         agentName = dbAgent.name;
-        if (dbAgent.prompt) systemPrompt = dbAgent.prompt;
-        if (dbAgent.model) agentModel = dbAgent.model;
-        if (dbAgent.skills && dbAgent.skills.length > 0) {
-          agentTools = dbAgent.skills.map(s => s.skillId);
+        if (dbAgent.prompt) {
+          if (dbAgent.prompt.startsWith('{') && dbAgent.prompt.includes('systemPrompt')) {
+            try {
+              const parsed = JSON.parse(dbAgent.prompt);
+              systemPrompt = parsed.systemPrompt || dbAgent.prompt;
+              if (Array.isArray(parsed.skills) && parsed.skills.length > 0) {
+                agentTools = parsed.skills;
+              }
+            } catch {
+              systemPrompt = dbAgent.prompt;
+            }
+          } else {
+            systemPrompt = dbAgent.prompt;
+          }
         }
+        if (dbAgent.model) agentModel = dbAgent.model;
       } else if (BUILTIN_FALLBACK_AGENTS[agentId]) {
         const builtin = BUILTIN_FALLBACK_AGENTS[agentId];
         agentName = builtin.name;
@@ -67,7 +109,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
         agentModel = builtin.model;
         agentTools = builtin.tools;
       }
-    } catch (e) {
+    } catch {
       if (BUILTIN_FALLBACK_AGENTS[agentId]) {
         const builtin = BUILTIN_FALLBACK_AGENTS[agentId];
         agentName = builtin.name;
@@ -77,35 +119,32 @@ export const POST: RequestHandler = async ({ params, request }) => {
       }
     }
 
-    const effectiveModel = overrideModel || agentModel;
-    const toolsToUse = Array.isArray(customTools) && customTools.length > 0 ? customTools : agentTools;
+    const requestedTools =
+      Array.isArray(customTools) && customTools.length > 0
+        ? customTools
+        : Array.isArray(grantedTools) && grantedTools.length > 0
+          ? grantedTools
+          : agentTools;
 
-    // 2. Synthesize conversation history into context
-    const conversationContext = messages
-      .slice(-6)
-      .map((m: any) => `${m.role === 'user' ? 'User' : 'Copilot'}: ${m.content}`)
-      .join('\n');
-
-    // 3. Execute Copilot ONNX Reasoning Engine with Live Tool Calling
-    const inferenceResult = await copilotEngine.generate({
-      model: effectiveModel,
-      systemPrompt: `${systemPrompt}\n\nRecent Conversation History:\n${conversationContext}`,
-      userPrompt: currentPrompt,
-      availableTools: toolsToUse,
-      context: {
-        agentId,
-        agentName,
-        historyLength: messages.length
-      }
+    const result = await runLocalAgentChat({
+      agentId,
+      agentName,
+      model: overrideModel || agentModel,
+      systemPrompt: overrideSystemPrompt || systemPrompt,
+      userPrompt: currentPrompt || 'Please analyze the attached file(s).',
+      messages,
+      availableTools: requestedTools,
+      attachments,
+      endpoint
     });
 
     const assistantMessage = {
       id: 'msg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
       role: 'assistant',
-      content: inferenceResult.response,
-      toolCalls: inferenceResult.toolCalls,
-      reasoning: inferenceResult.reasoning,
-      model: inferenceResult.model,
+      content: result.response,
+      toolCalls: result.toolCalls,
+      model: result.model,
+      provider: result.provider,
       timestamp: new Date().toISOString()
     };
 
@@ -113,19 +152,22 @@ export const POST: RequestHandler = async ({ params, request }) => {
       success: true,
       agentId,
       agentName,
-      model: inferenceResult.model,
+      model: result.model,
+      provider: result.provider,
+      response: result.response,
       message: assistantMessage,
-      toolCalls: inferenceResult.toolCalls,
-      onnxExecution: inferenceResult.onnxExecution,
-      durationMs: inferenceResult.durationMs,
-      tokensGenerated: inferenceResult.tokensGenerated,
-      totalTokens: inferenceResult.totalTokens
+      toolCalls: result.toolCalls,
+      endpointUsed: result.endpointUsed,
+      durationMs: result.durationMs
     });
   } catch (err: any) {
     console.error('Error in agent chat endpoint:', err);
-    return json({
-      success: false,
-      error: err.message || 'Agent chat processing failed'
-    }, { status: 500 });
+    return json(
+      {
+        success: false,
+        error: err?.message || 'Agent chat processing failed'
+      },
+      { status: 500 }
+    );
   }
 };

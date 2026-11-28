@@ -23,6 +23,7 @@ export const GET: RequestHandler = async () => {
     toolsCount: allTools.length,
     endpoints: {
       jsonRpc: '/api/mcp',
+      sse: '/api/mcp/sse',
       servers: '/api/mcp/servers',
       marketplace: '/api/mcp/marketplace',
       toolExecute: '/api/mcp/tools/execute'
@@ -56,7 +57,7 @@ export const POST: RequestHandler = async ({ request }) => {
           protocolVersion: '2024-11-05',
           capabilities: {
             tools: { listChanged: true },
-            resources: { subscribe: false, listChanged: true },
+            resources: { subscribe: true, listChanged: true },
             prompts: { listChanged: true }
           },
           serverInfo: {
@@ -119,7 +120,6 @@ export const POST: RequestHandler = async ({ request }) => {
         serverId = parts[0];
         cleanTool = parts.slice(1).join('/');
       } else {
-        // Find server that owns this tool
         const servers = mcpRegistry.listServers();
         for (const s of servers) {
           if (s.tools.some((t) => t.name === toolName)) {
@@ -176,6 +176,12 @@ export const POST: RequestHandler = async ({ request }) => {
               mimeType: 'application/json'
             },
             {
+              uri: 'bio://emx1-reference',
+              name: 'Homo sapiens EMX1 CRISPR Reference Locus',
+              description: 'Reference FASTA sequence for De Novo CRISPR-Cas9 Target Optimization',
+              mimeType: 'text/plain'
+            },
+            {
               uri: 'system://diagnostics',
               name: 'Runtime Engine Diagnostics',
               description: 'Node.js memory, uptime and ONNX runtime state',
@@ -205,6 +211,22 @@ export const POST: RequestHandler = async ({ request }) => {
                   TGA: 'Opal (Stop)',
                   notes: 'Standard nuclear code'
                 })
+              }
+            ]
+          }
+        });
+      }
+
+      if (uri === 'bio://emx1-reference') {
+        return json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'text/plain',
+                text: '>EMX1_Homo_sapiens_Exon3\nGAGTCCGAGCAGAAGAAGAAGGGCTCCCATCACATCAACCGGTGGCGCATTGCCACGCAGCAGAATGG'
               }
             ]
           }
@@ -258,6 +280,22 @@ export const POST: RequestHandler = async ({ request }) => {
               ]
             },
             {
+              name: 'crispr-spacer-design',
+              description: 'Design 20-nt CRISPR-Cas9 guide RNAs with PAM validation and Golden Gate oligos',
+              arguments: [
+                {
+                  name: 'sequence',
+                  description: 'Target genomic locus (5\' -> 3\')',
+                  required: true
+                },
+                {
+                  name: 'pamMotif',
+                  description: 'PAM sequence (NGG, NAG, NNGRRT)',
+                  required: false
+                }
+              ]
+            },
+            {
               name: 'kilo-data-analysis',
               description: 'Kilo notebook-first data analysis prompt template',
               arguments: [
@@ -270,6 +308,79 @@ export const POST: RequestHandler = async ({ request }) => {
             }
           ]
         }
+      });
+    }
+
+    // 8. prompts/get (MCP Spec 2024-11-05)
+    if (method === 'prompts/get') {
+      const promptName = String(params.name || '');
+      const args = params.arguments || {};
+
+      if (promptName === 'dna-prompt-flow') {
+        const seq = String(args.sequence || 'ATGGTGCACCTGACTCCTGAGGAGAAGTCTGCC');
+        return json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Bioinformatic sequence reasoning prompt flow with Microsoft Copilot ONNX',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Analyze DNA sequence ${seq}. Compute GC content, GC skew, reverse complement, open reading frames, and evaluate primer suitability using registered MCP tools.`
+                }
+              }
+            ]
+          }
+        });
+      }
+
+      if (promptName === 'crispr-spacer-design') {
+        const seq = String(args.sequence || 'GAGTCCGAGCAGAAGAAGAAGGGCTCCCATCACATCAACCGGTGGCGCATTGCCACGCAGCAGAATGG');
+        const pam = String(args.pamMotif || 'NGG');
+        return json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'CRISPR-Cas9 guide RNA optimization & Golden Gate oligo synthesis',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Scan genomic sequence ${seq} for ${pam} PAM motifs using crispr-cas9-optimizer/crispr_scan_spacers, evaluate off-target penalties, and emit Golden Gate BsaI forward/reverse oligonucleotides.`
+                }
+              }
+            ]
+          }
+        });
+      }
+
+      if (promptName === 'kilo-data-analysis') {
+        const dataset = String(args.dataset || 'workspace/crispr_emx1_oligos.fasta');
+        return json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Kilo notebook-first data analysis prompt',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Inspect dataset "${dataset}" using notebook cells. Validate schema integrity, compute summary statistics, and cite verifiable metrics.`
+                }
+              }
+            ]
+          }
+        });
+      }
+
+      return json({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Prompt not found: ${promptName}` }
       });
     }
 

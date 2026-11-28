@@ -1,0 +1,23 @@
+{
+  "id": "comp_mvreq7v9_yivq",
+  "name": "E2E Verified Bio Component",
+  "category": "Genomics & Bioinformatics",
+  "language": "csharp",
+  "description": "Roslyn-compliant C# component saved to file system and SQLite",
+  "inputs": [
+    {
+      "name": "seq",
+      "type": "DNA_Sequence"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "score",
+      "type": "Float"
+    }
+  ],
+  "properties": [],
+  "code": "using System;\nusing System.Collections.Generic;\nusing System.ComponentModel;\n\nnamespace DNAPlatform.Components;\n\n[Category(\"Genomics & Bioinformatics\")]\n[Description(\"E2E Verified Component\")]\npublic class E2EVerifiedComponent\n{\n    [Description(\"Cutoff\")]\n    public double Cutoff { get; set; } = 0.90;\n\n    public Dictionary<string, object> Execute(string seq)\n    {\n        var res = new Dictionary<string, object>();\n        res[\"length\"] = seq.Length;\n        res[\"status\"] = \"Valid\";\n        return res;\n    }\n}",
+  "miseToml": "",
+  "publishedAt": "2026-10-28T00:59:47.157Z"
+}
